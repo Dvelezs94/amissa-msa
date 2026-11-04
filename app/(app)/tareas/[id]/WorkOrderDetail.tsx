@@ -9,6 +9,8 @@ import {
   Square,
   ImagePlus,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   ChevronsUp,
   Clock,
@@ -19,6 +21,13 @@ import {
   FileText,
   Trash2,
 } from "lucide-react";
+import {
+  buildSlideshowItemsFromUrls,
+  openMediaSlideshow,
+  slideshowCounterLabel,
+  stepSlideshowIndex,
+  type MediaSlideshowState,
+} from "@/lib/media-slideshow";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { UserAvatar } from "@/components/UserAvatar";
 import { useSetPageHeader } from "@/components/PageHeaderContext";
@@ -265,9 +274,11 @@ export function WorkOrderDetail({
   const [assigneePickerOpen, setAssigneePickerOpen] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
-  const [imageLightbox, setImageLightbox] = useState<{ src: string; alt: string } | null>(
-    null
-  );
+  const [imageLightbox, setImageLightbox] = useState<MediaSlideshowState | null>(null);
+
+  function openImageSlideshow(urls: string[], alt: string, index: number) {
+    setImageLightbox(openMediaSlideshow(buildSlideshowItemsFromUrls(urls, alt), index));
+  }
   const commentFilesInputRef = useRef<HTMLInputElement>(null);
   const detailsPanelRef = useRef<HTMLDetailsElement>(null);
   const isCompleted = initial.status === "completed";
@@ -596,7 +607,27 @@ export function WorkOrderDetail({
     const prev = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     function onKeyDown(e: KeyboardEvent) {
-      if (e.key === "Escape") setImageLightbox(null);
+      if (e.key === "Escape") {
+        setImageLightbox(null);
+        return;
+      }
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        setImageLightbox((cur) =>
+          cur
+            ? { ...cur, index: stepSlideshowIndex(cur.index, -1, cur.items.length) }
+            : cur
+        );
+        return;
+      }
+      if (e.key === "ArrowRight") {
+        e.preventDefault();
+        setImageLightbox((cur) =>
+          cur
+            ? { ...cur, index: stepSlideshowIndex(cur.index, 1, cur.items.length) }
+            : cur
+        );
+      }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => {
@@ -1087,27 +1118,27 @@ export function WorkOrderDetail({
                       ) : item.fieldType === "photo" &&
                           checklistPhotoUrls(item.value).length > 0 ? (
                           <div className="flex flex-wrap gap-2">
-                            {checklistPhotoUrls(item.value).map((photoUrl) => (
-                              <button
-                                key={photoUrl}
-                                type="button"
-                                onClick={() =>
-                                  setImageLightbox({
-                                    src: photoUrl,
-                                    alt: item.label || "Evidencia",
-                                  })
-                                }
-                                className="tap-target rounded-lg border border-transparent focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
-                                aria-label={`Ampliar evidencia: ${item.label}`}
-                              >
-                                {/* eslint-disable-next-line @next/next/no-img-element */}
-                                <img
-                                  src={photoUrl}
-                                  alt=""
-                                  className="pointer-events-none h-24 w-24 rounded-lg border border-zinc-200 object-cover"
-                                />
-                              </button>
-                            ))}
+                            {checklistPhotoUrls(item.value).map((photoUrl, idx) => {
+                              const urls = checklistPhotoUrls(item.value);
+                              return (
+                                <button
+                                  key={photoUrl}
+                                  type="button"
+                                  onClick={() =>
+                                    openImageSlideshow(urls, item.label || "Evidencia", idx)
+                                  }
+                                  className="tap-target rounded-lg border border-transparent focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
+                                  aria-label={`Ampliar evidencia: ${item.label}`}
+                                >
+                                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                                  <img
+                                    src={photoUrl}
+                                    alt=""
+                                    className="pointer-events-none h-24 w-24 rounded-lg border border-zinc-200 object-cover"
+                                  />
+                                </button>
+                              );
+                            })}
                           </div>
                         ) : item.fieldType === "dropdown" &&
                           isCompleted &&
@@ -1214,39 +1245,43 @@ export function WorkOrderDetail({
                         <div className="space-y-2">
                           {checklistPhotoUrls(item.value).length > 0 && (
                             <div className="flex flex-wrap gap-2">
-                              {checklistPhotoUrls(item.value).map((photoUrl, idx) => (
-                                <div key={photoUrl} className="relative">
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setImageLightbox({
-                                        src: photoUrl,
-                                        alt: item.label || "Previsualización",
-                                      })
-                                    }
-                                    className="tap-target rounded-lg border border-transparent focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
-                                    aria-label={`Ampliar: ${item.label}`}
-                                  >
-                                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                                    <img
-                                      src={photoUrl}
-                                      alt=""
-                                      className="pointer-events-none h-24 w-24 rounded-lg border border-zinc-200 object-cover"
-                                    />
-                                  </button>
-                                  {checklistEditable && (
+                              {checklistPhotoUrls(item.value).map((photoUrl, idx) => {
+                                const urls = checklistPhotoUrls(item.value);
+                                return (
+                                  <div key={photoUrl} className="relative">
                                     <button
                                       type="button"
-                                      onClick={() => removeChecklistPhoto(item.id, photoUrl)}
-                                      className="tap-target absolute right-1 top-1 inline-flex h-6 w-6 items-center justify-center rounded-full bg-black/70 text-white hover:bg-black"
-                                      aria-label={`Eliminar foto ${idx + 1}`}
-                                      title="Eliminar foto"
+                                      onClick={() =>
+                                        openImageSlideshow(
+                                          urls,
+                                          item.label || "Previsualización",
+                                          idx
+                                        )
+                                      }
+                                      className="tap-target rounded-lg border border-transparent focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
+                                      aria-label={`Ampliar: ${item.label}`}
                                     >
-                                      ×
+                                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                                      <img
+                                        src={photoUrl}
+                                        alt=""
+                                        className="pointer-events-none h-24 w-24 rounded-lg border border-zinc-200 object-cover"
+                                      />
                                     </button>
-                                  )}
-                                </div>
-                              ))}
+                                    {checklistEditable && (
+                                      <button
+                                        type="button"
+                                        onClick={() => removeChecklistPhoto(item.id, photoUrl)}
+                                        className="tap-target absolute right-1 top-1 inline-flex h-6 w-6 items-center justify-center rounded-full bg-black/70 text-white hover:bg-black"
+                                        aria-label={`Eliminar foto ${idx + 1}`}
+                                        title="Eliminar foto"
+                                      >
+                                        ×
+                                      </button>
+                                    )}
+                                  </div>
+                                );
+                              })}
                             </div>
                           )}
                           <input
@@ -1368,19 +1403,27 @@ export function WorkOrderDetail({
                             ) : null}
                             {parsed.attachments.length > 0 ? (
                               <ul className="mt-1.5 grid grid-cols-2 gap-1.5 sm:grid-cols-3">
-                                {parsed.attachments.map((attachment) => (
+                                {parsed.attachments.map((attachment) => {
+                                  const imageAttachments = parsed.attachments.filter((a) =>
+                                    isImageAttachment(a.filename, a.fileUrl)
+                                  );
+                                  const imageIndex = imageAttachments.findIndex(
+                                    (a) => a.fileUrl === attachment.fileUrl
+                                  );
+                                  return (
                                   <li
                                     key={`${comment.id}-${attachment.fileUrl}`}
                                     className="overflow-hidden rounded-md border border-zinc-200"
                                   >
-                                    {isImageAttachment(attachment.filename, attachment.fileUrl) ? (
+                                    {imageIndex >= 0 ? (
                                       <button
                                         type="button"
                                         onClick={() =>
-                                          setImageLightbox({
-                                            src: attachment.fileUrl,
-                                            alt: attachment.filename || "Evidencia",
-                                          })
+                                          openImageSlideshow(
+                                            imageAttachments.map((a) => a.fileUrl),
+                                            attachment.filename || "Evidencia",
+                                            imageIndex
+                                          )
                                         }
                                         className="tap-target block w-full rounded-md border border-transparent focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
                                         aria-label={`Ampliar evidencia: ${attachment.filename}`}
@@ -1412,7 +1455,8 @@ export function WorkOrderDetail({
                                       {attachment.filename}
                                     </p>
                                   </li>
-                                ))}
+                                  );
+                                })}
                               </ul>
                             ) : null}
                           </div>
@@ -1883,7 +1927,10 @@ export function WorkOrderDetail({
         >
           <div className="flex shrink-0 items-center justify-between gap-3 px-3 py-3 sm:px-4">
             <p className="min-w-0 flex-1 truncate text-sm font-medium text-white">
-              {imageLightbox.alt}
+              {imageLightbox.items[imageLightbox.index]?.alt ?? ""}
+            </p>
+            <p className="shrink-0 text-sm font-medium text-zinc-300">
+              {slideshowCounterLabel(imageLightbox.index, imageLightbox.items.length)}
             </p>
             <button
               type="button"
@@ -1894,20 +1941,52 @@ export function WorkOrderDetail({
               <X className="h-6 w-6" aria-hidden />
             </button>
           </div>
-          <button
-            type="button"
-            className="flex min-h-0 flex-1 items-center justify-center p-4 pt-0"
-            onClick={() => setImageLightbox(null)}
-            aria-label="Cerrar vista ampliada"
-          >
+          <div className="relative flex min-h-0 flex-1 items-center justify-center p-4 pt-0">
+            {imageLightbox.items.length > 1 ? (
+              <button
+                type="button"
+                className="tap-target absolute left-2 z-10 rounded-full bg-black/50 p-2 text-white hover:bg-black/70 sm:left-4"
+                aria-label="Imagen anterior"
+                onClick={() =>
+                  setImageLightbox((cur) =>
+                    cur
+                      ? {
+                          ...cur,
+                          index: stepSlideshowIndex(cur.index, -1, cur.items.length),
+                        }
+                      : cur
+                  )
+                }
+              >
+                <ChevronLeft className="h-7 w-7" aria-hidden />
+              </button>
+            ) : null}
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
-              src={imageLightbox.src}
-              alt={imageLightbox.alt}
+              src={imageLightbox.items[imageLightbox.index]?.src}
+              alt={imageLightbox.items[imageLightbox.index]?.alt ?? ""}
               className="max-h-full max-w-full object-contain"
-              onClick={(e) => e.stopPropagation()}
             />
-          </button>
+            {imageLightbox.items.length > 1 ? (
+              <button
+                type="button"
+                className="tap-target absolute right-2 z-10 rounded-full bg-black/50 p-2 text-white hover:bg-black/70 sm:right-4"
+                aria-label="Imagen siguiente"
+                onClick={() =>
+                  setImageLightbox((cur) =>
+                    cur
+                      ? {
+                          ...cur,
+                          index: stepSlideshowIndex(cur.index, 1, cur.items.length),
+                        }
+                      : cur
+                  )
+                }
+              >
+                <ChevronRight className="h-7 w-7" aria-hidden />
+              </button>
+            ) : null}
+          </div>
         </div>
       ) : null}
     </div>

@@ -96,7 +96,8 @@ Root `package.json` is for the **Next.js** app only. The mobile app has its **ow
   - Dashboard presentation (KPI catalog, empty states, context banner): `lib/dashboard-presentation.ts`
   - Dashboard checklists del día (prioridad NO OK / notas): `lib/dashboard-checklists.ts`
   - Work-order completion notifications: `lib/work-order-completion-notifications.ts`
-  - Mobile: `mobile/lib/app-update.ts`, `build-version.ts`, `wo-status.ts`, `work-order-status-colors.ts`, `work-order-start-date.ts`, `assignee-filter-users.ts` (tareas people chips: me first, then A–Z), `checklist-field-save.ts` (checklist PATCH payloads / draft flush), `due-format.ts`, `file-kind.ts`, `update-download.ts` / `apk-update-storage.ts` (APK update progress + cache cleanup), plus mirrored checklist helpers under `mobile/lib/`
+  - Mobile: `mobile/lib/app-update.ts`, `build-version.ts`, `wo-status.ts`, `work-order-status-colors.ts`, `work-order-start-date.ts`, `assignee-filter-users.ts` (tareas people chips: me first, then A–Z), `checklist-field-save.ts` (checklist PATCH payloads / draft flush), `offline-checklist-sync.ts` (cola offline de checklist/fotos/comentarios + merge al refetch), `media-slideshow.ts` (galería prev/next), `due-format.ts`, `file-kind.ts`, `update-download.ts` / `apk-update-storage.ts` (APK update progress + cache cleanup), plus mirrored checklist helpers under `mobile/lib/`
+  - Media slideshow (web): `lib/media-slideshow.ts` — lightbox multi-imagen en comentarios y campos foto de tareas
   - Checklist PATCH body parse/normalize: `lib/work-order-checklist-patch.ts`
 - **CI / pre-merge:** Run **`npm test`** (web) and **`cd mobile && npm test`** when mobile changes (same bar as `npm run lint`).
 

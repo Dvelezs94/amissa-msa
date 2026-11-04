@@ -20,6 +20,30 @@ import {
   parseChecklistNumberDraftValue,
   type ChecklistPatchPayload,
 } from "./lib/checklist-field-save";
+import {
+  buildSlideshowItemsFromUrls,
+  openMediaSlideshow,
+  slideshowCounterLabel,
+  stepSlideshowIndex,
+  type MediaSlideshowState,
+} from "./lib/media-slideshow";
+import {
+  emptyOfflineChecklistState,
+  enqueuePendingChecklistPatch,
+  enqueuePendingMedia,
+  isTransientNetworkError,
+  mergeChecklistWithOverlays,
+  offlineQueueHasPending,
+  parseOfflineChecklistState,
+  pendingCountForWorkOrder,
+  removePendingChecklistPatch,
+  removePendingMedia,
+  replacePhotoUriInValue,
+  setWorkOrderDrafts,
+  upsertChecklistOverlay,
+  type OfflineChecklistState,
+  type PendingMediaUpload,
+} from "./lib/offline-checklist-sync";
 import { Ionicons } from "@expo/vector-icons";
 import Constants from "expo-constants";
 import * as ImagePicker from "expo-image-picker";
@@ -37,6 +61,7 @@ import {
   ActivityIndicator,
   Alert,
   Animated,
+  AppState,
   BackHandler,
   Dimensions,
   FlatList,
@@ -55,6 +80,7 @@ import {
   Text,
   TextInput,
   View,
+  type AppStateStatus,
 } from "react-native";
 import { SafeAreaProvider, useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
@@ -536,6 +562,8 @@ function checklistPhotoUrl(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const raw = value.trim();
   if (!raw) return null;
+  // Local offline copies use file:// until synced.
+  if (raw.startsWith("file://")) return raw;
   if (raw.startsWith("http://") || raw.startsWith("https://") || raw.startsWith("/")) {
     return absoluteFileUrl(raw);
   }
@@ -613,6 +641,8 @@ const KB_CACHE_SUBDIR = "kb-cache";
 let onAuthExpired: (() => void) | null = null;
 let sessionCookieHeader: string | null = null;
 const SESSION_STORAGE_FILE = `${FileSystem.documentDirectory ?? ""}mobile-session.json`;
+const OFFLINE_CHECKLIST_STORAGE_FILE = `${FileSystem.documentDirectory ?? ""}offline-checklist-sync.json`;
+const OFFLINE_MEDIA_DIR = `${FileSystem.documentDirectory ?? ""}offline-media/`;
 
 function extractSessionCookieHeader(setCookie: string | null): string | null {
   if (!setCookie) return null;
@@ -643,6 +673,27 @@ async function loadPersistedSessionCookieHeader(): Promise<string | null> {
   const parsed = JSON.parse(raw) as { sessionCookieHeader?: unknown };
   const value = parsed.sessionCookieHeader;
   return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
+}
+
+async function persistOfflineChecklistState(state: OfflineChecklistState): Promise<void> {
+  if (!FileSystem.documentDirectory) return;
+  await FileSystem.writeAsStringAsync(OFFLINE_CHECKLIST_STORAGE_FILE, JSON.stringify(state), {
+    encoding: FileSystem.EncodingType.UTF8,
+  });
+}
+
+async function loadOfflineChecklistState(): Promise<OfflineChecklistState> {
+  if (!FileSystem.documentDirectory) return emptyOfflineChecklistState();
+  try {
+    const info = await FileSystem.getInfoAsync(OFFLINE_CHECKLIST_STORAGE_FILE);
+    if (!info.exists) return emptyOfflineChecklistState();
+    const raw = await FileSystem.readAsStringAsync(OFFLINE_CHECKLIST_STORAGE_FILE, {
+      encoding: FileSystem.EncodingType.UTF8,
+    });
+    return parseOfflineChecklistState(JSON.parse(raw));
+  } catch {
+    return emptyOfflineChecklistState();
+  }
 }
 
 function kbSafeLocalName(filename: string): string {
@@ -1014,6 +1065,18 @@ function sanitizeUploadFilename(name: string): string {
   return n || "foto.jpg";
 }
 
+async function persistOfflineMediaFile(fileUri: string, filename: string): Promise<string> {
+  if (!FileSystem.documentDirectory) {
+    throw new Error("No hay almacenamiento local para guardar la evidencia sin red.");
+  }
+  await FileSystem.makeDirectoryAsync(OFFLINE_MEDIA_DIR, { intermediates: true }).catch(
+    () => undefined
+  );
+  const dest = `${OFFLINE_MEDIA_DIR}${Date.now()}-${sanitizeUploadFilename(filename)}`;
+  await FileSystem.copyAsync({ from: fileUri, to: dest });
+  return dest.startsWith("file://") ? dest : `file://${dest}`;
+}
+
 function buildCommentAttachmentToken(filename: string, fileUrl: string): string {
   return `[[file:${encodeURIComponent(filename)}|${fileUrl}]]`;
 }
@@ -1189,7 +1252,11 @@ function AppContent() {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [passwordMsg, setPasswordMsg] = useState<string | null>(null);
   const [inlinePdf, setInlinePdf] = useState<{ uri: string; title: string } | null>(null);
-  const [inlineImage, setInlineImage] = useState<{ uri: string; title: string } | null>(null);
+  const [mediaSlideshow, setMediaSlideshow] = useState<MediaSlideshowState | null>(null);
+  const [offlineSyncPending, setOfflineSyncPending] = useState(false);
+  const [offlineSyncMessage, setOfflineSyncMessage] = useState<string | null>(null);
+  const offlineStateRef = useRef<OfflineChecklistState>(emptyOfflineChecklistState());
+  const offlineSyncInFlightRef = useRef(false);
   const [kbOpeningId, setKbOpeningId] = useState<string | null>(null);
   /** After login, default assignee filter to current user once per session. */
   const assigneeFilterDefaultAppliedRef = useRef(false);
@@ -1377,33 +1444,42 @@ function AppContent() {
     }
   }
 
-  async function openWorkOrderImageLightbox(fileUrl: string, title: string) {
+  async function resolvePreviewUri(fileUrl: string): Promise<string> {
+    if (fileUrl.startsWith("file://")) return fileUrl;
     const url = absoluteFileUrl(fileUrl);
-    let previewUrl = url;
-    if (isLikelyInternalDownloadUrl(url)) {
-      try {
-        previewUrl = await resolveInternalAttachmentUrl(url);
-      } catch {
-        previewUrl = url;
-      }
+    if (!isLikelyInternalDownloadUrl(url)) return url;
+    try {
+      return await resolveInternalAttachmentUrl(url);
+    } catch {
+      return url;
     }
-    setInlineImage({
-      uri: previewUrl,
-      title: title.trim() || "Imagen",
-    });
+  }
+
+  async function openWorkOrderImageSlideshow(
+    urls: readonly string[],
+    title: string,
+    startIndex: number
+  ) {
+    const items = buildSlideshowItemsFromUrls(urls, title.trim() || "Imagen");
+    const opened = openMediaSlideshow(items, startIndex);
+    if (!opened) return;
+    const resolved = await Promise.all(
+      opened.items.map(async (item) => ({
+        ...item,
+        uri: await resolvePreviewUri(item.uri),
+      }))
+    );
+    setMediaSlideshow({ items: resolved, index: opened.index });
+  }
+
+  async function openWorkOrderImageLightbox(fileUrl: string, title: string) {
+    await openWorkOrderImageSlideshow([fileUrl], title, 0);
   }
 
   async function openAttachmentUrl(fileUrl: string, filename: string) {
     const url = absoluteFileUrl(fileUrl);
     if (looksLikePdf(filename, fileUrl)) {
-      let previewUrl = url;
-      if (isLikelyInternalDownloadUrl(url)) {
-        try {
-          previewUrl = await resolveInternalAttachmentUrl(url);
-        } catch {
-          previewUrl = url;
-        }
-      }
+      const previewUrl = await resolvePreviewUri(fileUrl);
       setInlinePdf({ uri: previewUrl, title: filename.trim() || "PDF" });
     } else if (looksLikeImageFilename(filename) || /\.(jpe?g|png|gif|webp|bmp)(\?|$)/i.test(fileUrl)) {
       void openWorkOrderImageLightbox(fileUrl, filename);
@@ -1538,6 +1614,12 @@ function AppContent() {
     [closeTaskDetail]
   );
 
+  function rememberOfflineState(next: OfflineChecklistState) {
+    offlineStateRef.current = next;
+    setOfflineSyncPending(offlineQueueHasPending(next));
+    void persistOfflineChecklistState(next);
+  }
+
   async function openWorkOrder(id: string, opts?: { silent?: boolean }) {
     const silent = opts?.silent === true;
     setSelectedWorkOrderId(id);
@@ -1552,21 +1634,190 @@ function AppContent() {
         apiFetch<WorkOrderDetail>(`/api/work-orders/${id}`),
         apiFetch<WorkOrderComment[]>(`/api/work-orders/${id}/notes`),
       ]);
-      setSelectedWorkOrder({ ...data, status: normalizeWoStatus(data.status) });
+      const overlays = offlineStateRef.current.overlays[id];
+      const mergedChecklist = mergeChecklistWithOverlays(data.checklist, overlays);
+      setSelectedWorkOrder({
+        ...data,
+        status: normalizeWoStatus(data.status),
+        checklist: mergedChecklist,
+      });
       setDetailComments(Array.isArray(notes) ? notes : []);
+      void flushOfflineChecklistQueue();
     } catch (error) {
-      setDetailError(error instanceof Error ? error.message : "No se pudo cargar detalle.");
-      setDetailCommentsError(
-        error instanceof Error ? error.message : "No se pudieron cargar comentarios."
-      );
-      if (!silent) {
-        setSelectedWorkOrder(null);
+      if (isTransientNetworkError(error) && silent) {
+        // Keep local checklist / comments when a background refresh fails offline.
+        setOfflineSyncMessage("Sin conexión. Se mantienen los cambios locales.");
+      } else {
+        setDetailError(error instanceof Error ? error.message : "No se pudo cargar detalle.");
+        setDetailCommentsError(
+          error instanceof Error ? error.message : "No se pudieron cargar comentarios."
+        );
+        if (!silent) {
+          setSelectedWorkOrder(null);
+        }
       }
     } finally {
       setDetailCommentsLoading(false);
       if (!silent) {
         setDetailLoading(false);
       }
+    }
+  }
+
+  async function flushOfflineChecklistQueue(): Promise<void> {
+    if (offlineSyncInFlightRef.current) return;
+    if (!offlineQueueHasPending(offlineStateRef.current)) {
+      setOfflineSyncPending(false);
+      return;
+    }
+    offlineSyncInFlightRef.current = true;
+    setOfflineSyncMessage("Sincronizando cambios guardados…");
+    try {
+      let state = offlineStateRef.current;
+
+      // Checklist photos first (local file:// → server URL + PATCH).
+      for (const media of state.pendingMedia.filter((m) => m.kind === "checklist_photo")) {
+        try {
+          const uploaded = await apiUploadWorkOrderFile(
+            media.workOrderId,
+            media.localUri,
+            media.filename,
+            media.mimeType
+          );
+          if (!media.itemId) {
+            state = removePendingMedia(state, media.id);
+            rememberOfflineState(state);
+            continue;
+          }
+          const overlay = state.overlays[media.workOrderId]?.[media.itemId];
+          const currentValue =
+            overlay?.value ??
+            (selectedWorkOrderRef.current?.id === media.workOrderId
+              ? selectedWorkOrderRef.current.checklist.find((i) => i.id === media.itemId)?.value
+              : undefined);
+          const nextValue = replacePhotoUriInValue(
+            currentValue ?? [media.localUri],
+            media.localUri,
+            uploaded.fileUrl
+          );
+          state = upsertChecklistOverlay(state, media.workOrderId, media.itemId, {
+            value: nextValue,
+          });
+          state = removePendingMedia(state, media.id);
+          rememberOfflineState(state);
+          if (selectedWorkOrderRef.current?.id === media.workOrderId) {
+            setSelectedWorkOrder((wo) => {
+              if (!wo || wo.id !== media.workOrderId) return wo;
+              return {
+                ...wo,
+                checklist: applyChecklistItemLocalUpdate(wo.checklist, media.itemId!, {
+                  value: nextValue,
+                }),
+              };
+            });
+          }
+          await apiFetch<{ ok: true }>(`/api/work-orders/${media.workOrderId}/checklist`, {
+            method: "PATCH",
+            body: JSON.stringify({ itemId: media.itemId, value: nextValue }),
+          });
+          state = removePendingChecklistPatch(state, media.workOrderId, media.itemId);
+          rememberOfflineState(state);
+          void FileSystem.deleteAsync(media.localUri, { idempotent: true }).catch(() => undefined);
+        } catch (error) {
+          if (isTransientNetworkError(error)) {
+            setOfflineSyncMessage("Sin conexión. Los cambios se sincronizarán al recuperar la red.");
+            return;
+          }
+          setOfflineSyncMessage(
+            error instanceof Error ? error.message : "No se pudo sincronizar un archivo."
+          );
+          return;
+        }
+      }
+
+      // Comment attachments: group by commentGroupId, upload all, then POST one note.
+      state = offlineStateRef.current;
+      const commentGroups = new Map<string, PendingMediaUpload[]>();
+      for (const media of state.pendingMedia.filter((m) => m.kind === "comment_attachment")) {
+        const key = media.commentGroupId ?? media.id;
+        const list = commentGroups.get(key) ?? [];
+        list.push(media);
+        commentGroups.set(key, list);
+      }
+      for (const [, group] of commentGroups) {
+        try {
+          const tokens: string[] = [];
+          for (const media of group) {
+            if (!media.localUri) continue;
+            const uploaded = await apiUploadWorkOrderFile(
+              media.workOrderId,
+              media.localUri,
+              media.filename,
+              media.mimeType
+            );
+            tokens.push(buildCommentAttachmentToken(uploaded.filename, uploaded.fileUrl));
+          }
+          const workOrderId = group[0]!.workOrderId;
+          const commentBody = group.find((m) => m.commentBody)?.commentBody?.trim() ?? "";
+          const composedBody = [commentBody, ...tokens].filter((x) => x !== "").join("\n");
+          if (!composedBody) {
+            for (const media of group) {
+              state = removePendingMedia(state, media.id);
+            }
+            rememberOfflineState(state);
+            continue;
+          }
+          await apiFetch<WorkOrderComment>(`/api/work-orders/${workOrderId}/notes`, {
+            method: "POST",
+            body: JSON.stringify({ body: composedBody }),
+          });
+          for (const media of group) {
+            state = removePendingMedia(state, media.id);
+            if (media.localUri) {
+              void FileSystem.deleteAsync(media.localUri, { idempotent: true }).catch(() => undefined);
+            }
+          }
+          rememberOfflineState(state);
+          if (selectedWorkOrderRef.current?.id === workOrderId) {
+            void openWorkOrder(workOrderId, { silent: true });
+          }
+        } catch (error) {
+          if (isTransientNetworkError(error)) {
+            setOfflineSyncMessage("Sin conexión. Los cambios se sincronizarán al recuperar la red.");
+            return;
+          }
+          setOfflineSyncMessage(
+            error instanceof Error ? error.message : "No se pudo sincronizar un comentario."
+          );
+          return;
+        }
+      }
+
+      state = offlineStateRef.current;
+      for (const patch of [...state.pendingPatches]) {
+        try {
+          await apiFetch<{ ok: true }>(`/api/work-orders/${patch.workOrderId}/checklist`, {
+            method: "PATCH",
+            body: JSON.stringify(buildChecklistPatchBody(patch.itemId, patch.payload)),
+          });
+          state = removePendingChecklistPatch(state, patch.workOrderId, patch.itemId);
+          rememberOfflineState(state);
+        } catch (error) {
+          if (isTransientNetworkError(error)) {
+            setOfflineSyncMessage("Sin conexión. Los cambios se sincronizarán al recuperar la red.");
+            return;
+          }
+          setOfflineSyncMessage(
+            error instanceof Error ? error.message : "No se pudo sincronizar el checklist."
+          );
+          return;
+        }
+      }
+
+      setOfflineSyncMessage(null);
+    } finally {
+      offlineSyncInFlightRef.current = false;
+      setOfflineSyncPending(offlineQueueHasPending(offlineStateRef.current));
     }
   }
 
@@ -1589,18 +1840,28 @@ function AppContent() {
   }
 
   async function ensureChecklistCompleteBeforeClose(workOrderId: string): Promise<boolean> {
-    // Always verify against the server after flushing drafts — never trust optimistic UI alone.
+    // Flush offline queue first so the server sees the latest checklist values.
+    await flushOfflineChecklistQueue();
+    if (pendingCountForWorkOrder(offlineStateRef.current, workOrderId) > 0) {
+      Alert.alert(
+        "Sin sincronizar",
+        "Hay cambios del checklist o evidencias pendientes de subir. Conéctate a la red e inténtalo de nuevo."
+      );
+      return false;
+    }
     try {
       const detail = await apiFetch<WorkOrderDetail>(`/api/work-orders/${workOrderId}`);
+      const merged = mergeChecklistWithOverlays(
+        detail.checklist,
+        offlineStateRef.current.overlays[workOrderId]
+      );
       if (selectedWorkOrderId === workOrderId) {
         setSelectedWorkOrder((wo) =>
-          wo && wo.id === workOrderId
-            ? { ...wo, checklist: detail.checklist }
-            : wo
+          wo && wo.id === workOrderId ? { ...wo, checklist: merged } : wo
         );
       }
-      if (detail.checklist.length === 0) return true;
-      if (!isChecklistFullyComplete(detail.checklist)) {
+      if (merged.length === 0) return true;
+      if (!isChecklistFullyComplete(merged)) {
         Alert.alert(
           "Checklist incompleto",
           "Marca todos los pasos y completa los campos del checklist antes de cerrar la tarea."
@@ -1724,6 +1985,10 @@ function AppContent() {
         checklist: applyChecklistItemLocalUpdate(wo.checklist, itemId, normalized),
       };
     });
+    // Persist overlay immediately so a silent refetch cannot wipe the value.
+    rememberOfflineState(
+      upsertChecklistOverlay(offlineStateRef.current, woId, itemId, normalized)
+    );
 
     const runSave = async () => {
       if (checklistSaveEpochRef.current !== epoch) return;
@@ -1733,10 +1998,26 @@ function AppContent() {
           method: "PATCH",
           body: JSON.stringify(body),
         });
+        if (checklistSaveEpochRef.current !== epoch) return;
+        rememberOfflineState(removePendingChecklistPatch(offlineStateRef.current, woId, itemId));
+        setOfflineSyncMessage(null);
       } catch (error) {
         if (checklistSaveEpochRef.current !== epoch) return;
+        if (isTransientNetworkError(error)) {
+          rememberOfflineState(
+            enqueuePendingChecklistPatch(offlineStateRef.current, {
+              workOrderId: woId,
+              itemId,
+              payload: normalized,
+            })
+          );
+          setOfflineSyncMessage(
+            "Sin conexión. El checklist quedó guardado en el dispositivo y se sincronizará al recuperar la red."
+          );
+          return;
+        }
         setDetailError(error instanceof Error ? error.message : "No se pudo actualizar checklist.");
-        void openWorkOrder(woId, { silent: true });
+        // Keep local values — do not refetch (that was wiping in-flight edits).
         throw error;
       }
     };
@@ -1855,13 +2136,15 @@ function AppContent() {
     result: ImagePicker.ImagePickerResult
   ) {
     if (result.canceled || !result.assets?.[0]) return;
-    const existing = checklistPhotoUrls(
-      workOrderSnapshot.checklist.find((i) => i.id === itemId)?.value
+    const liveExisting = checklistPhotoUrls(
+      selectedWorkOrderRef.current?.id === workOrderId
+        ? selectedWorkOrderRef.current.checklist.find((i) => i.id === itemId)?.value
+        : workOrderSnapshot.checklist.find((i) => i.id === itemId)?.value
     );
     setChecklistPhotoUploadingId(itemId);
     setDetailError(null);
+    const durableLocals: Array<{ uri: string; filename: string; mime: string }> = [];
     try {
-      const uploadedUrls: string[] = [];
       for (const asset of result.assets) {
         const mime = asset.mimeType ?? "image/jpeg";
         let filename =
@@ -1870,27 +2153,97 @@ function AppContent() {
           const ext = mime.includes("png") ? ".png" : mime.includes("webp") ? ".webp" : ".jpg";
           filename = `evidencia-${Date.now()}${ext}`;
         }
-        const uploaded = await apiUploadWorkOrderFile(workOrderId, asset.uri, filename, mime);
-        uploadedUrls.push(uploaded.fileUrl);
+        const localUri = await persistOfflineMediaFile(asset.uri, filename);
+        durableLocals.push({ uri: localUri, filename, mime });
       }
-      const nextValue = Array.from(new Set([...existing, ...uploadedUrls]));
-      const liveWo = selectedWorkOrderRef.current;
-      if (liveWo?.id === workOrderId) {
-        setSelectedWorkOrder((wo) => {
-          if (!wo || wo.id !== workOrderId) return wo;
-          return {
-            ...wo,
-            checklist: wo.checklist.map((i) =>
-              i.id === itemId ? { ...i, value: nextValue } : i
-            ),
-          };
-        });
+      const localValue = Array.from(new Set([...liveExisting, ...durableLocals.map((d) => d.uri)]));
+      setSelectedWorkOrder((wo) => {
+        if (!wo || wo.id !== workOrderId) return wo;
+        return {
+          ...wo,
+          checklist: applyChecklistItemLocalUpdate(wo.checklist, itemId, { value: localValue }),
+        };
+      });
+      rememberOfflineState(
+        upsertChecklistOverlay(offlineStateRef.current, workOrderId, itemId, {
+          value: localValue,
+        })
+      );
+
+      const remoteUrls: string[] = [];
+      for (const local of durableLocals) {
+        try {
+          const uploaded = await apiUploadWorkOrderFile(
+            workOrderId,
+            local.uri,
+            local.filename,
+            local.mime
+          );
+          remoteUrls.push(uploaded.fileUrl);
+          void FileSystem.deleteAsync(local.uri, { idempotent: true }).catch(() => undefined);
+        } catch (error) {
+          if (isTransientNetworkError(error)) {
+            let state = offlineStateRef.current;
+            for (const pendingLocal of durableLocals.slice(remoteUrls.length)) {
+              state = enqueuePendingMedia(state, {
+                id: `media-${workOrderId}-${itemId}-${pendingLocal.uri}`,
+                workOrderId,
+                kind: "checklist_photo",
+                localUri: pendingLocal.uri,
+                filename: pendingLocal.filename,
+                mimeType: pendingLocal.mime,
+                itemId,
+                createdAt: Date.now(),
+              });
+            }
+            // Keep already-uploaded remotes + remaining locals in the field value.
+            const mixedValue = Array.from(
+              new Set([
+                ...liveExisting,
+                ...remoteUrls,
+                ...durableLocals.slice(remoteUrls.length).map((d) => d.uri),
+              ])
+            );
+            state = upsertChecklistOverlay(state, workOrderId, itemId, { value: mixedValue });
+            rememberOfflineState(state);
+            setSelectedWorkOrder((wo) => {
+              if (!wo || wo.id !== workOrderId) return wo;
+              return {
+                ...wo,
+                checklist: applyChecklistItemLocalUpdate(wo.checklist, itemId, {
+                  value: mixedValue,
+                }),
+              };
+            });
+            setOfflineSyncMessage(
+              "Sin conexión. Las fotos quedaron en el dispositivo y se subirán al recuperar la red."
+            );
+            return;
+          }
+          throw error;
+        }
       }
+
+      const nextValue = Array.from(new Set([...liveExisting, ...remoteUrls]));
+      setSelectedWorkOrder((wo) => {
+        if (!wo || wo.id !== workOrderId) return wo;
+        return {
+          ...wo,
+          checklist: applyChecklistItemLocalUpdate(wo.checklist, itemId, { value: nextValue }),
+        };
+      });
       await apiFetch<{ ok: true }>(`/api/work-orders/${workOrderId}/checklist`, {
         method: "PATCH",
         body: JSON.stringify({ itemId, value: nextValue }),
       });
+      rememberOfflineState(removePendingChecklistPatch(offlineStateRef.current, workOrderId, itemId));
     } catch (error) {
+      if (isTransientNetworkError(error)) {
+        setOfflineSyncMessage(
+          "Sin conexión. Las fotos quedaron en el dispositivo y se subirán al recuperar la red."
+        );
+        return;
+      }
       if (selectedWorkOrderRef.current?.id === workOrderId) {
         setSelectedWorkOrder(workOrderSnapshot);
       }
@@ -2025,30 +2378,86 @@ function AppContent() {
     if (!selectedWorkOrder || detailCommentSaving) return;
     const bodyText = detailCommentDraft.trim();
     if (!bodyText && detailCommentFiles.length === 0) return;
+    const workOrderId = selectedWorkOrder.id;
+    const filesSnapshot = [...detailCommentFiles];
     setDetailCommentSaving(true);
     setDetailCommentsError(null);
     setDetailError(null);
+    const durableFiles: Array<{ uri: string; filename: string; mimeType: string }> = [];
     try {
+      for (const file of filesSnapshot) {
+        const localUri = await persistOfflineMediaFile(file.uri, file.filename);
+        durableFiles.push({ uri: localUri, filename: file.filename, mimeType: file.mimeType });
+      }
       const uploadedTokens: string[] = [];
-      for (const file of detailCommentFiles) {
+      for (const file of durableFiles) {
         const uploaded = await apiUploadWorkOrderFile(
-          selectedWorkOrder.id,
+          workOrderId,
           file.uri,
           file.filename,
           file.mimeType
         );
         uploadedTokens.push(buildCommentAttachmentToken(uploaded.filename, uploaded.fileUrl));
+        void FileSystem.deleteAsync(file.uri, { idempotent: true }).catch(() => undefined);
       }
       const composedBody = [bodyText, ...uploadedTokens].filter((x) => x.trim() !== "").join("\n");
-      const created = await apiFetch<WorkOrderComment>(`/api/work-orders/${selectedWorkOrder.id}/notes`, {
+      const created = await apiFetch<WorkOrderComment>(`/api/work-orders/${workOrderId}/notes`, {
         method: "POST",
         body: JSON.stringify({ body: composedBody }),
       });
       setDetailComments((prev) => [created, ...prev]);
       setDetailCommentDraft("");
       setDetailCommentFiles([]);
-      void openWorkOrder(selectedWorkOrder.id, { silent: true });
+      void openWorkOrder(workOrderId, { silent: true });
     } catch (error) {
+      if (isTransientNetworkError(error) && (bodyText || durableFiles.length > 0 || filesSnapshot.length > 0)) {
+        const groupId = `comment-${workOrderId}-${Date.now()}`;
+        let state = offlineStateRef.current;
+        let filesToQueue = durableFiles;
+        if (filesToQueue.length === 0 && filesSnapshot.length > 0) {
+          filesToQueue = await Promise.all(
+            filesSnapshot.map(async (file) => ({
+              uri: await persistOfflineMediaFile(file.uri, file.filename).catch(() => file.uri),
+              filename: file.filename,
+              mimeType: file.mimeType,
+            }))
+          );
+        }
+        if (filesToQueue.length === 0) {
+          state = enqueuePendingMedia(state, {
+            id: `${groupId}-text`,
+            workOrderId,
+            kind: "comment_attachment",
+            localUri: "",
+            filename: "",
+            mimeType: "text/plain",
+            commentBody: bodyText,
+            commentGroupId: groupId,
+            createdAt: Date.now(),
+          });
+        } else {
+          filesToQueue.forEach((file, idx) => {
+            state = enqueuePendingMedia(state, {
+              id: `${groupId}-${idx}`,
+              workOrderId,
+              kind: "comment_attachment",
+              localUri: file.uri,
+              filename: file.filename,
+              mimeType: file.mimeType,
+              commentBody: idx === 0 ? bodyText : undefined,
+              commentGroupId: groupId,
+              createdAt: Date.now(),
+            });
+          });
+        }
+        rememberOfflineState(state);
+        setDetailCommentDraft("");
+        setDetailCommentFiles([]);
+        setOfflineSyncMessage(
+          "Sin conexión. El comentario quedó en el dispositivo y se enviará al recuperar la red."
+        );
+        return;
+      }
       const msg = error instanceof Error ? error.message : "No se pudo enviar el comentario.";
       setDetailCommentsError(msg);
       setDetailError(msg);
@@ -2288,6 +2697,11 @@ function AppContent() {
     let cancelled = false;
     (async () => {
       try {
+        const offline = await loadOfflineChecklistState();
+        if (!cancelled) {
+          offlineStateRef.current = offline;
+          setOfflineSyncPending(offlineQueueHasPending(offline));
+        }
         const persistedCookie = await loadPersistedSessionCookieHeader();
         if (!persistedCookie) return;
         sessionCookieHeader = persistedCookie;
@@ -2302,6 +2716,7 @@ function AppContent() {
           loadUsers(),
           loadStatusColors(),
         ]);
+        void flushOfflineChecklistQueue();
       } catch {
         sessionCookieHeader = null;
         await persistSessionCookieHeader(null).catch(() => undefined);
@@ -2313,6 +2728,21 @@ function AppContent() {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    if (!isLoggedIn) return;
+    const onAppState = (next: AppStateStatus) => {
+      if (next === "active") void flushOfflineChecklistQueue();
+    };
+    const sub = AppState.addEventListener("change", onAppState);
+    const timer = setInterval(() => {
+      void flushOfflineChecklistQueue();
+    }, 20000);
+    return () => {
+      sub.remove();
+      clearInterval(timer);
+    };
+  }, [isLoggedIn]);
 
   useEffect(() => {
     if (!isLoggedIn || !me?.id || assigneeFilterDefaultAppliedRef.current) return;
@@ -2348,8 +2778,8 @@ function AppContent() {
   useEffect(() => {
     if (Platform.OS !== "android") return;
     const sub = BackHandler.addEventListener("hardwareBackPress", () => {
-      if (inlineImage) {
-        setInlineImage(null);
+      if (mediaSlideshow) {
+        setMediaSlideshow(null);
         return true;
       }
       if (inlinePdf) {
@@ -2367,14 +2797,37 @@ function AppContent() {
       return false;
     });
     return () => sub.remove();
-  }, [inlineImage, inlinePdf, selectedWorkOrderId, closeTaskDetail, activeSection]);
+  }, [mediaSlideshow, inlinePdf, selectedWorkOrderId, closeTaskDetail, activeSection]);
 
+  const skipDraftPersistOnceRef = useRef(false);
   useEffect(() => {
-    setChecklistNumberDraft({});
-    setChecklistTextDraft({});
     checklistSaveChainRef.current = new Map();
     checklistSaveEpochRef.current += 1;
+    skipDraftPersistOnceRef.current = true;
+    if (!selectedWorkOrderId) {
+      setChecklistNumberDraft({});
+      setChecklistTextDraft({});
+      return;
+    }
+    const drafts = offlineStateRef.current.drafts[selectedWorkOrderId];
+    setChecklistNumberDraft(drafts?.number ?? {});
+    setChecklistTextDraft(drafts?.text ?? {});
   }, [selectedWorkOrderId]);
+
+  useEffect(() => {
+    if (!selectedWorkOrderId) return;
+    // Avoid writing the previous task's drafts into the newly selected work order.
+    if (skipDraftPersistOnceRef.current) {
+      skipDraftPersistOnceRef.current = false;
+      return;
+    }
+    rememberOfflineState(
+      setWorkOrderDrafts(offlineStateRef.current, selectedWorkOrderId, {
+        number: checklistNumberDraft,
+        text: checklistTextDraft,
+      })
+    );
+  }, [checklistNumberDraft, checklistTextDraft, selectedWorkOrderId]);
 
   useEffect(() => {
     setChecklistDropdownModal(null);
@@ -2725,6 +3178,23 @@ function AppContent() {
                           : `Ref. ${selectedWorkOrder.id.slice(0, 8)}…`}
                   </Text>
                 </View>
+                {offlineSyncMessage ||
+                (selectedWorkOrderId != null &&
+                  pendingCountForWorkOrder(offlineStateRef.current, selectedWorkOrderId) > 0) ||
+                offlineSyncPending ? (
+                  <Pressable
+                    style={styles.offlineSyncBanner}
+                    onPress={() => void flushOfflineChecklistQueue()}
+                    accessibilityRole="button"
+                    accessibilityLabel="Sincronizar cambios pendientes"
+                  >
+                    <Ionicons name="cloud-offline-outline" size={18} color={theme.accent} />
+                    <Text style={styles.offlineSyncBannerText}>
+                      {offlineSyncMessage ??
+                        "Hay cambios guardados en el dispositivo. Toca para sincronizar."}
+                    </Text>
+                  </Pressable>
+                ) : null}
                 {detailLoading ? (
                   <Text style={styles.cardMeta}>Cargando detalle...</Text>
                 ) : detailError ? (
@@ -3228,6 +3698,7 @@ function AppContent() {
                                   checklistPhotoUrls(item.value).length > 0 ? (
                                     <View style={styles.checklistPhotoGrid}>
                                       {checklistPhotoUrls(item.value).map((photoUrl, idx) => {
+                                        const allUrls = checklistPhotoUrls(item.value);
                                         const cacheKey = `${item.id}|${photoUrl}`;
                                         const previewUrl =
                                           checklistPhotoPreviewUrls[cacheKey] ?? photoUrl;
@@ -3235,7 +3706,13 @@ function AppContent() {
                                           <Pressable
                                             key={`${item.id}-readonly-${idx}-${photoUrl}`}
                                             onPress={() =>
-                                              void openWorkOrderImageLightbox(previewUrl, item.label)
+                                              void openWorkOrderImageSlideshow(
+                                                allUrls.map(
+                                                  (u) => checklistPhotoPreviewUrls[`${item.id}|${u}`] ?? u
+                                                ),
+                                                item.label,
+                                                idx
+                                              )
                                             }
                                             accessibilityRole="button"
                                             accessibilityLabel={`Ampliar foto ${idx + 1}: ${item.label}`}
@@ -3443,6 +3920,7 @@ function AppContent() {
                                         {checklistPhotoUrls(item.value).length > 0 ? (
                                           <View style={styles.checklistPhotoGrid}>
                                             {checklistPhotoUrls(item.value).map((photoUrl, idx) => {
+                                              const allUrls = checklistPhotoUrls(item.value);
                                               const cacheKey = `${item.id}|${photoUrl}`;
                                               const previewUrl =
                                                 checklistPhotoPreviewUrls[cacheKey] ?? photoUrl;
@@ -3450,7 +3928,15 @@ function AppContent() {
                                                 <View key={`${item.id}-${idx}-${photoUrl}`} style={styles.checklistPhotoTile}>
                                                   <Pressable
                                                     onPress={() =>
-                                                      void openWorkOrderImageLightbox(previewUrl, item.label)
+                                                      void openWorkOrderImageSlideshow(
+                                                        allUrls.map(
+                                                          (u) =>
+                                                            checklistPhotoPreviewUrls[`${item.id}|${u}`] ??
+                                                            u
+                                                        ),
+                                                        item.label,
+                                                        idx
+                                                      )
                                                     }
                                                     accessibilityRole="button"
                                                     accessibilityLabel={`Ampliar foto ${idx + 1}: ${item.label}`}
@@ -3693,43 +4179,71 @@ function AppContent() {
                                   ) : null}
                                   {parsed.attachments.length > 0 ? (
                                     <View style={styles.attachmentGrid}>
-                                      {parsed.attachments.map((a, idx) => (
-                                        <Pressable
-                                          key={`${comment.id}-${a.fileUrl}-${idx}`}
-                                          style={styles.attachmentCell}
-                                          onPress={() => void openAttachmentUrl(a.fileUrl, a.filename)}
-                                        >
-                                          {looksLikePdf(a.filename, a.fileUrl) ? (
-                                            <View
-                                              style={[styles.attachmentThumb, styles.attachmentPdfThumb]}
-                                            >
-                                              <Ionicons
-                                                name="document-text"
-                                                size={32}
-                                                color={theme.primary}
+                                      {parsed.attachments.map((a, idx) => {
+                                        const imageAttachments = parsed.attachments.filter(
+                                          (att) =>
+                                            looksLikeImageFilename(att.filename) ||
+                                            /\.(jpe?g|png|gif|webp|bmp)(\?|$)/i.test(att.fileUrl)
+                                        );
+                                        const imageIndex = imageAttachments.findIndex(
+                                          (att) => att.fileUrl === a.fileUrl
+                                        );
+                                        const isImage = imageIndex >= 0;
+                                        return (
+                                          <Pressable
+                                            key={`${comment.id}-${a.fileUrl}-${idx}`}
+                                            style={styles.attachmentCell}
+                                            onPress={() => {
+                                              if (isImage) {
+                                                void openWorkOrderImageSlideshow(
+                                                  imageAttachments.map((att) => att.fileUrl),
+                                                  a.filename,
+                                                  imageIndex
+                                                );
+                                              } else {
+                                                void openAttachmentUrl(a.fileUrl, a.filename);
+                                              }
+                                            }}
+                                          >
+                                            {looksLikePdf(a.filename, a.fileUrl) ? (
+                                              <View
+                                                style={[
+                                                  styles.attachmentThumb,
+                                                  styles.attachmentPdfThumb,
+                                                ]}
+                                              >
+                                                <Ionicons
+                                                  name="document-text"
+                                                  size={32}
+                                                  color={theme.primary}
+                                                />
+                                              </View>
+                                            ) : isImage ? (
+                                              <Image
+                                                source={mobileImageSource(absoluteFileUrl(a.fileUrl))}
+                                                style={styles.attachmentThumb}
+                                                resizeMode="cover"
                                               />
-                                            </View>
-                                          ) : (
-                                            <View
-                                              style={[styles.attachmentThumb, styles.attachmentPdfThumb]}
-                                            >
-                                              <Ionicons
-                                                name={
-                                                  looksLikeImageFilename(a.filename) &&
-                                                  !isLikelyInternalDownloadUrl(a.fileUrl)
-                                                    ? "image-outline"
-                                                    : "document-attach"
-                                                }
-                                                size={32}
-                                                color={theme.primary}
-                                              />
-                                            </View>
-                                          )}
-                                          <Text style={styles.attachmentCaption} numberOfLines={1}>
-                                            {a.filename}
-                                          </Text>
-                                        </Pressable>
-                                      ))}
+                                            ) : (
+                                              <View
+                                                style={[
+                                                  styles.attachmentThumb,
+                                                  styles.attachmentPdfThumb,
+                                                ]}
+                                              >
+                                                <Ionicons
+                                                  name="document-attach"
+                                                  size={32}
+                                                  color={theme.primary}
+                                                />
+                                              </View>
+                                            )}
+                                            <Text style={styles.attachmentCaption} numberOfLines={1}>
+                                              {a.filename}
+                                            </Text>
+                                          </Pressable>
+                                        );
+                                      })}
                                     </View>
                                   ) : null}
                                 </View>
@@ -4362,15 +4876,15 @@ function AppContent() {
       </Modal>
 
       <Modal
-        visible={inlineImage != null}
+        visible={mediaSlideshow != null}
         animationType="slide"
         presentationStyle="fullScreen"
-        onRequestClose={() => setInlineImage(null)}
+        onRequestClose={() => setMediaSlideshow(null)}
       >
         <View style={[styles.pdfModalRoot, { paddingTop: insets.top }]}>
           <View style={styles.pdfModalToolbar}>
             <Pressable
-              onPress={() => setInlineImage(null)}
+              onPress={() => setMediaSlideshow(null)}
               hitSlop={12}
               style={styles.pdfModalClose}
               accessibilityRole="button"
@@ -4379,24 +4893,63 @@ function AppContent() {
               <Ionicons name="close" size={28} color={theme.zinc700} />
             </Pressable>
             <Text style={styles.pdfModalTitle} numberOfLines={1}>
-              {inlineImage?.title ?? ""}
+              {mediaSlideshow
+                ? mediaSlideshow.items[mediaSlideshow.index]?.title ?? ""
+                : ""}
             </Text>
-            <View style={styles.pdfModalClose} />
+            <Text style={styles.slideshowCounter}>
+              {mediaSlideshow
+                ? slideshowCounterLabel(mediaSlideshow.index, mediaSlideshow.items.length)
+                : ""}
+            </Text>
           </View>
-          {inlineImage ? (
-            <Pressable
-              style={styles.imageModalBody}
-              onPress={() => setInlineImage(null)}
-              accessibilityRole="button"
-              accessibilityLabel="Cerrar"
-            >
+          {mediaSlideshow ? (
+            <View style={styles.imageModalBody}>
               <Image
-                source={{ uri: inlineImage.uri }}
+                source={{ uri: mediaSlideshow.items[mediaSlideshow.index]?.uri }}
                 style={styles.imageModalImage}
                 resizeMode="contain"
-                accessibilityLabel={inlineImage.title}
+                accessibilityLabel={mediaSlideshow.items[mediaSlideshow.index]?.title}
               />
-            </Pressable>
+              {mediaSlideshow.items.length > 1 ? (
+                <View style={styles.slideshowNavRow}>
+                  <Pressable
+                    style={styles.slideshowNavBtn}
+                    onPress={() =>
+                      setMediaSlideshow((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              index: stepSlideshowIndex(prev.index, -1, prev.items.length),
+                            }
+                          : prev
+                      )
+                    }
+                    accessibilityRole="button"
+                    accessibilityLabel="Imagen anterior"
+                  >
+                    <Ionicons name="chevron-back" size={28} color={theme.white} />
+                  </Pressable>
+                  <Pressable
+                    style={styles.slideshowNavBtn}
+                    onPress={() =>
+                      setMediaSlideshow((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              index: stepSlideshowIndex(prev.index, 1, prev.items.length),
+                            }
+                          : prev
+                      )
+                    }
+                    accessibilityRole="button"
+                    accessibilityLabel="Imagen siguiente"
+                  >
+                    <Ionicons name="chevron-forward" size={28} color={theme.white} />
+                  </Pressable>
+                </View>
+              ) : null}
+            </View>
           ) : null}
         </View>
       </Modal>
@@ -5867,12 +6420,54 @@ const styles = StyleSheet.create({
   pdfModalLoadingText: { marginTop: 14, fontSize: 14, color: theme.zinc500 },
   imageModalBody: {
     flex: 1,
-    backgroundColor: theme.zinc100,
+    backgroundColor: "#0a0a0a",
     justifyContent: "center",
   },
   imageModalImage: {
     width: "100%",
     flex: 1,
     minHeight: 200,
+  },
+  slideshowCounter: {
+    minWidth: 52,
+    textAlign: "right",
+    fontSize: 13,
+    fontWeight: "600",
+    color: theme.zinc600,
+  },
+  slideshowNavRow: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    bottom: 28,
+    flexDirection: "row",
+    justifyContent: "space-between",
+    paddingHorizontal: 16,
+  },
+  slideshowNavBtn: {
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "rgba(0,0,0,0.55)",
+  },
+  offlineSyncBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    marginBottom: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 10,
+    backgroundColor: "#FFF7ED",
+    borderWidth: 1,
+    borderColor: "#FDBA74",
+  },
+  offlineSyncBannerText: {
+    flex: 1,
+    fontSize: 13,
+    color: theme.zinc800,
+    lineHeight: 18,
   },
 });

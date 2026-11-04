@@ -97,3 +97,11 @@ El sistema SHALL registrar duración de tarea y paro de máquina.
 - **GIVEN** una tarea con activo asociado
 - **WHEN** el técnico indica que hubo paro de máquina
 - **THEN** se registra el tiempo de paro
+
+### Requirement: Slideshow de evidencias
+En el detalle de tarea (web), las imágenes de campos foto del checklist y de adjuntos en comentarios SHALL abrirse en un slideshow con navegación entre varias imágenes del mismo grupo (flechas / teclado).
+
+#### Scenario: Varias fotos en un comentario
+- **GIVEN** un comentario con varias imágenes adjuntas
+- **WHEN** el usuario abre una de ellas
+- **THEN** puede avanzar o retroceder entre las imágenes de ese comentario

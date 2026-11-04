@@ -44,3 +44,24 @@ Checklist photo fields y adjuntos SHALL soportar cámara y galería.
 - **GIVEN** un técnico en un campo de foto de checklist
 - **WHEN** toma una foto con la cámara
 - **THEN** la foto se sube al servidor
+
+### Requirement: Checklist offline y sincronización
+La app SHALL conservar valores de checklist (y evidencias pendientes) en el dispositivo cuando no hay red, y sincronizarlos al recuperar conectividad. Un fallo de red o un refetch silencioso NO SHALL borrar valores locales ya capturados.
+
+#### Scenario: Edición sin red
+- **GIVEN** un técnico editando el checklist de una tarea
+- **WHEN** se pierde la conexión y un PATCH falla por red
+- **THEN** el valor permanece visible en la UI y queda encolado para sincronizar
+
+#### Scenario: Sync al volver la red
+- **GIVEN** hay cambios o fotos pendientes en el dispositivo
+- **WHEN** la app vuelve a estar activa con red
+- **THEN** la cola se intenta sincronizar con el servidor
+
+### Requirement: Slideshow de evidencias
+Las imágenes de campos foto del checklist y de comentarios SHALL abrirse en un visor con navegación entre varias imágenes del mismo grupo.
+
+#### Scenario: Varias fotos en un campo
+- **GIVEN** un campo foto con varias imágenes
+- **WHEN** el técnico abre una de ellas
+- **THEN** puede avanzar o retroceder entre las fotos del campo
