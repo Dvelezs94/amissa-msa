@@ -3,8 +3,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { AVAILABLE_USER_ROLES, type UserRole } from "@/lib/auth-shared";
 import { UserAvatar } from "@/components/UserAvatar";
-import { Pencil, RefreshCw } from "lucide-react";
+import { ChevronLeft, ChevronRight, Pencil, RefreshCw } from "lucide-react";
 import { APP_TIME_ZONE } from "@/lib/timezone";
+import { filterAndPaginateAdminUsers } from "@/lib/admin-users-list";
 
 type AdminUser = {
   id: string;
@@ -51,6 +52,17 @@ export function InviteUsersPanel() {
   const [togglingDisabledUserId, setTogglingDisabledUserId] = useState<string | null>(null);
   const [resetModalUser, setResetModalUser] = useState<AdminUser | null>(null);
   const [resetPasswordValue, setResetPasswordValue] = useState("");
+  const [nameFilter, setNameFilter] = useState("");
+  const [listPage, setListPage] = useState(1);
+
+  const listView = useMemo(
+    () => filterAndPaginateAdminUsers(users, nameFilter, listPage),
+    [users, nameFilter, listPage]
+  );
+
+  useEffect(() => {
+    if (listPage !== listView.page) setListPage(listView.page);
+  }, [listPage, listView.page]);
 
   async function loadUsers() {
     setRefreshing(true);
@@ -351,7 +363,7 @@ export function InviteUsersPanel() {
       </section>
 
       <section className="rounded-xl border border-zinc-200 bg-white p-4">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <h2 className="text-base font-semibold text-zinc-900">Usuarios</h2>
           <button
             type="button"
@@ -362,8 +374,31 @@ export function InviteUsersPanel() {
             {refreshing ? "Actualizando..." : "Actualizar"}
           </button>
         </div>
+        <div className="mt-3">
+          <label htmlFor="users-name-filter" className="sr-only">
+            Filtrar por nombre
+          </label>
+          <input
+            id="users-name-filter"
+            type="search"
+            value={nameFilter}
+            onChange={(e) => {
+              setNameFilter(e.target.value);
+              setListPage(1);
+            }}
+            placeholder="Filtrar por nombre…"
+            className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500"
+          />
+          <p className="mt-1.5 text-xs text-zinc-500">
+            {listView.filteredTotal === 0
+              ? nameFilter.trim()
+                ? "Ningún usuario coincide con el filtro."
+                : "Sin usuarios."
+              : `Mostrando ${listView.items.length} de ${listView.filteredTotal} · Página ${listView.page} de ${listView.totalPages}`}
+          </p>
+        </div>
         <ul className="mt-3 divide-y divide-zinc-100">
-          {users.map((user) => (
+          {listView.items.map((user) => (
             <li key={user.id} className="py-2">
               <div className="flex items-start gap-3">
                 <UserAvatar
@@ -489,12 +524,39 @@ export function InviteUsersPanel() {
               </div>
             </li>
           ))}
-          {users.length === 0 && (
+          {listView.items.length === 0 && (
             <li className="py-4 text-sm text-zinc-500">
-              No hay usuarios registrados aun.
+              {users.length === 0
+                ? "No hay usuarios registrados aun."
+                : "Ningún usuario coincide con el filtro."}
             </li>
           )}
         </ul>
+        {listView.totalPages > 1 ? (
+          <div className="mt-3 flex items-center justify-between gap-2 border-t border-zinc-100 pt-3">
+            <button
+              type="button"
+              onClick={() => setListPage((p) => Math.max(1, p - 1))}
+              disabled={listView.page <= 1}
+              className="inline-flex items-center gap-1 rounded-lg border border-zinc-300 px-3 py-1.5 text-sm font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50"
+            >
+              <ChevronLeft className="h-4 w-4" aria-hidden />
+              Anterior
+            </button>
+            <span className="text-xs font-medium text-zinc-600">
+              {listView.page} / {listView.totalPages}
+            </span>
+            <button
+              type="button"
+              onClick={() => setListPage((p) => Math.min(listView.totalPages, p + 1))}
+              disabled={listView.page >= listView.totalPages}
+              className="inline-flex items-center gap-1 rounded-lg border border-zinc-300 px-3 py-1.5 text-sm font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50"
+            >
+              Siguiente
+              <ChevronRight className="h-4 w-4" aria-hidden />
+            </button>
+          </div>
+        ) : null}
       </section>
       {resetModalUser && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">

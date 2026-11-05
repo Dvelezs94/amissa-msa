@@ -84,6 +84,7 @@ Root `package.json` is for the **Next.js** app only. The mobile app has its **ow
   - Profile / avatars: `lib/avatar-helpers.ts`, `lib/user-avatar-file.ts` (sanitize)
   - IDs / assignees / folio: `lib/id.ts`, `lib/assignee-ids.ts`, `lib/assignee-search.ts` (typeahead filter), `lib/work-order-folio-helpers.ts` (`OT-` / `RU-` desde 4000, variantes y folio numérico legado)
   - Roles: `lib/auth-shared.ts`
+ - Admin users list (filtro por nombre + paginación 15): `lib/admin-users-list.ts`
   - Checklists (plantillas, cierre de tarea): `lib/checklist-items-from-payload.ts`, `lib/checklist-completion.ts`, `lib/checklist-template-revisions-ui.ts`
   - Asset areas (lista de máquinas): `lib/asset-group-helpers.ts`
   - Machine photos (proxy path / filename sanitize): `lib/asset-image-helpers.ts`
