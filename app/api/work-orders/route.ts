@@ -3,6 +3,8 @@ import { getSession } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { workOrders } from "@/lib/db/schema";
 import { copyChecklistTemplateItemsToWorkOrder } from "@/lib/copy-checklist-template-to-work-order";
+import { UNAPPROVED_CHECKLIST_TEMPLATE_ERROR } from "@/lib/checklist-template-approval";
+import { isChecklistTemplateApprovedById } from "@/lib/checklist-templates";
 import { assets } from "@/lib/db/schema";
 import { users } from "@/lib/db/schema";
 import { eq, desc, asc, and, sql } from "drizzle-orm";
@@ -122,7 +124,19 @@ export async function POST(req: Request) {
   const id = createId();
   const folio = await getNextWorkOrderFolio("on_demand");
   const now = new Date();
-  const checklistTemplateId = body.checklistTemplateId || null;
+  const checklistTemplateId =
+    typeof body.checklistTemplateId === "string" && body.checklistTemplateId.trim()
+      ? body.checklistTemplateId.trim()
+      : null;
+  if (checklistTemplateId) {
+    const approved = await isChecklistTemplateApprovedById(checklistTemplateId);
+    if (!approved) {
+      return NextResponse.json(
+        { error: UNAPPROVED_CHECKLIST_TEMPLATE_ERROR },
+        { status: 400 }
+      );
+    }
+  }
   const assetId =
     typeof body.assetId === "string" && body.assetId.trim() ? body.assetId.trim() : null;
   let assetAllowsDowntime = false;

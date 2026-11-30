@@ -7,6 +7,8 @@ import {
   users,
 } from "@/lib/db/schema";
 import { ensureDefaultCalendar } from "@/lib/ensure-default-calendar";
+import { UNAPPROVED_CHECKLIST_TEMPLATE_ERROR } from "@/lib/checklist-template-approval";
+import { isChecklistTemplateApprovedById } from "@/lib/checklist-templates";
 import type { ParsedHourMaintenancePlanFields } from "@/lib/hour-maintenance";
 
 export async function deleteHourPlansForScheduleId(
@@ -46,6 +48,9 @@ export async function resolveHourPlanRelations(
     });
     if (!t) {
       return { ok: false, error: "Plantilla de checklist no encontrada" };
+    }
+    if (!(await isChecklistTemplateApprovedById(checklistTemplateId))) {
+      return { ok: false, error: UNAPPROVED_CHECKLIST_TEMPLATE_ERROR };
     }
   }
 

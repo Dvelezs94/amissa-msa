@@ -14,6 +14,7 @@ import {
   workOrders,
 } from "@/lib/db/schema";
 import { formatRoleLabel } from "@/lib/user-profile-labels";
+import { approvedChecklistTemplateSqlCondition } from "@/lib/checklist-templates";
 import {
   clampSearchLimitPerKind,
   globalSearchHref,
@@ -202,10 +203,13 @@ async function searchChecklists(
       eq(checklistTemplates.folderId, checklistFolders.id)
     )
     .where(
-      or(
-        ilike(checklistTemplates.name, pattern),
-        ilike(checklistTemplates.description, pattern),
-        ilike(checklistFolders.name, pattern)
+      and(
+        approvedChecklistTemplateSqlCondition(),
+        or(
+          ilike(checklistTemplates.name, pattern),
+          ilike(checklistTemplates.description, pattern),
+          ilike(checklistFolders.name, pattern)
+        )
       )
     )
     .orderBy(desc(checklistTemplates.createdAt))

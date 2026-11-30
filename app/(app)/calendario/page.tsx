@@ -9,9 +9,9 @@ import {
   maintenanceSchedules,
   assets,
   calendars,
-  checklistTemplates,
   users,
 } from "@/lib/db/schema";
+import { listApprovedChecklistTemplateOptions } from "@/lib/checklist-templates";
 import { loadManyMaintenanceScheduleAssigneeIds } from "@/lib/assignees";
 import { assignOrphanSchedulesToDefaultCalendar } from "@/lib/ensure-default-calendar";
 import { asc, desc, isNotNull, isNull } from "drizzle-orm";
@@ -83,10 +83,7 @@ export default async function CalendarioPage() {
     .from(assets)
     .orderBy(assets.name);
 
-  const templateOptions = await db
-    .select({ id: checklistTemplates.id, name: checklistTemplates.name })
-    .from(checklistTemplates)
-    .orderBy(checklistTemplates.name);
+  const templateOptions = await listApprovedChecklistTemplateOptions();
 
   const scheduleIds = schedules.map((s) => s.id);
   const assigneesBySchedule =

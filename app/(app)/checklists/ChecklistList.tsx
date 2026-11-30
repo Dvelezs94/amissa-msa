@@ -36,6 +36,7 @@ type Template = {
   name: string;
   description: string | null;
   folderId: string | null;
+  approved?: boolean;
 };
 
 function sortFolders(fs: Folder[]): Folder[] {
@@ -143,7 +144,7 @@ export function ChecklistList({ canCreate = true }: { canCreate?: boolean }) {
   const reload = useCallback(async () => {
     const [fr, tr] = await Promise.all([
       fetch("/api/checklist-folders"),
-      fetch("/api/checklist-templates"),
+      fetch("/api/checklist-templates?includeUnapproved=1"),
     ]);
     const fa = await fr.json().catch(() => []);
     const ta = await tr.json().catch(() => []);
@@ -306,7 +307,14 @@ export function ChecklistList({ canCreate = true }: { canCreate?: boolean }) {
                 className="flex min-w-0 flex-1 items-center justify-between gap-2 tap-target"
               >
                 <div className="min-w-0">
-                  <p className="font-medium text-zinc-900">{t.name}</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="font-medium text-zinc-900">{t.name}</p>
+                    {t.approved === false && (
+                      <span className="inline-flex rounded-full border border-amber-200 bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-900">
+                        Pendiente de aprobación
+                      </span>
+                    )}
+                  </div>
                   {t.description && (
                     <p className="mt-0.5 text-sm text-zinc-500 line-clamp-1">
                       {t.description}

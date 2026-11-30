@@ -8,11 +8,11 @@ import {
   assetFiles,
   assetHourMaintenancePlans,
   calendars,
-  checklistTemplates,
   maintenanceSchedules,
   users,
   workOrders,
 } from "@/lib/db/schema";
+import { listApprovedChecklistTemplateOptions } from "@/lib/checklist-templates";
 import { loadManyMaintenanceScheduleAssigneeIds } from "@/lib/assignees";
 import { hourMaintenancePlanView } from "@/lib/hour-maintenance";
 import { AssetFilesSection } from "./AssetFilesSection";
@@ -136,13 +136,7 @@ async function getAsset(id: string) {
       })
       .from(calendars)
       .orderBy(asc(calendars.sortOrder), asc(calendars.name)),
-    db
-      .select({
-        id: checklistTemplates.id,
-        name: checklistTemplates.name,
-      })
-      .from(checklistTemplates)
-      .orderBy(asc(checklistTemplates.name)),
+    listApprovedChecklistTemplateOptions(),
     db
       .select({
         id: users.id,

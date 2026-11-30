@@ -52,7 +52,11 @@ export default async function ChecklistTemplatePage({
     <div className="space-y-4">
       <SetPageHeader
         title={template.name}
-        subtitle="Plantilla publicada"
+        subtitle={
+          template.approved
+            ? "Plantilla publicada"
+            : "Pendiente de aprobación por calidad"
+        }
         actions={
           <>
             <PrintChecklistButton targetId="checklist-visualization" />
@@ -62,6 +66,16 @@ export default async function ChecklistTemplatePage({
           </>
         }
       />
+      {!template.approved && (
+        <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          Esta plantilla aún no tiene una revisión aprobada por calidad. No aparecerá disponible en
+          tareas, calendario ni analíticas hasta que se apruebe en{" "}
+          <Link href={`/checklists/${id}/revisions`} className="font-medium underline">
+            Revisiones
+          </Link>
+          .
+        </p>
+      )}
       {notice === "revision_submitted" && (
         <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
           Revisión enviada. Esta propuesta requiere revisión y aprobación de calidad. Puedes seguir el
@@ -102,6 +116,18 @@ export default async function ChecklistTemplatePage({
         </div>
         <div className="rounded-xl border border-zinc-200 bg-white p-4">
           <h2 className="text-sm font-medium text-zinc-500">Elementos</h2>
+          {!template.approved && checklistFlat.length === 0 ? (
+            <p className="mt-3 text-sm text-zinc-500">
+              Aún no hay elementos publicados. Revisa la primera versión propuesta en{" "}
+              <Link
+                href={`/checklists/${id}/revisions`}
+                className="font-medium text-primary-700 underline"
+              >
+                Revisiones
+              </Link>
+              .
+            </p>
+          ) : (
           <ChecklistGroupedList
             flat={checklistFlat}
             all={checklistTreeRows}
@@ -205,6 +231,7 @@ export default async function ChecklistTemplatePage({
               );
             }}
           />
+          )}
         </div>
       </div>
     </div>

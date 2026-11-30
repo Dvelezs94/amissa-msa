@@ -6,12 +6,17 @@ Plantillas de checklist, revisiones propuestas con aprobación por calidad, carp
 ## Requirements
 
 ### Requirement: Plantillas de checklist
-El sistema SHALL soportar plantillas de checklist con campos configurables.
+El sistema SHALL soportar plantillas de checklist con campos configurables. La primera versión (Revisión 0) SHALL requerir supervisión y aprobación de calidad antes de quedar publicada y disponible en selectores, búsqueda global, analíticas o asignaciones.
 
-#### Scenario: Crear plantilla
-- **GIVEN** un admin en `/checklists`
+#### Scenario: Crear plantilla pendiente de aprobación
+- **GIVEN** un admin o técnico en `/checklists/new`
 - **WHEN** crea una nueva plantilla con campos
-- **THEN** la plantilla queda disponible para asignar a tareas
+- **THEN** se crea la Revisión 0 en estado `proposed` (o `draft` si guarda borrador) sin publicar ítems y no aparece en dropdowns ni puede asignarse hasta ser aprobada por calidad
+
+#### Scenario: Solo plantillas aprobadas en selectores y asignaciones
+- **GIVEN** una plantilla sin revisión aprobada y otra con revisión aprobada
+- **WHEN** se consultan plantillas para dropdowns de tareas, calendario, mantenimiento por horas, analíticas o búsqueda global
+- **THEN** únicamente aparece la plantilla aprobada y el backend rechaza asignar plantillas no aprobadas
 
 ### Requirement: Revisiones propuestas
 Las ediciones SHALL crear revisiones nombradas que calidad puede aprobar/rechazar.

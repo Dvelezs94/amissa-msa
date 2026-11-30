@@ -430,6 +430,7 @@ export function ChecklistTemplateForm({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            submissionAction: requestedAction,
             name: nameTrim,
             description: description.trim() || null,
             ...(defaultFolderId?.trim()
@@ -446,7 +447,12 @@ export function ChecklistTemplateForm({
           return;
         }
         const id = data.id;
-        router.push(`/checklists/${id}`);
+        const revisionId = String(data.revisionId ?? "").trim();
+        if (data.status === "draft" && revisionId) {
+          router.push(`/checklists/${id}/revisions/${revisionId}/edit?notice=draft_saved`);
+        } else {
+          router.push(`/checklists/${id}/revisions?notice=revision_submitted`);
+        }
       }
       router.refresh();
     } catch {
@@ -458,7 +464,7 @@ export function ChecklistTemplateForm({
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    await submitTemplate("save");
+    await submitTemplate(templateId ? "save" : "submit_review");
   }
 
   return (
@@ -735,6 +741,13 @@ export function ChecklistTemplateForm({
         )}
       </div>
 
+      {!templateId && (
+        <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+          La primera versión pasará por revisión y aprobación de calidad antes de aparecer
+          disponible en tareas, calendario y demás vistas.
+        </p>
+      )}
+
       <div className="flex gap-3 pt-2">
         <div className="relative flex-1" ref={submitMenuRef}>
           {templateId ? (
@@ -761,34 +774,61 @@ export function ChecklistTemplateForm({
               </button>
             </div>
           ) : (
-            <button
-              type="submit"
-              disabled={loading}
-              onClick={() => {
-                setSubmitAction("save");
-                setShowSubmitMenu(false);
-              }}
-              className="w-full rounded-xl bg-blue-600 py-3 px-4 font-medium text-white transition-colors hover:bg-blue-700 tap-target disabled:opacity-60"
-            >
-              {loading ? "Guardando..." : "Crear"}
-            </button>
+            <div className="flex overflow-hidden rounded-xl border border-blue-700 bg-blue-600 shadow-sm">
+              <button
+                type="submit"
+                disabled={loading}
+                onClick={() => {
+                  setSubmitAction("submit_review");
+                  setShowSubmitMenu(false);
+                }}
+                className="flex-1 bg-blue-600 px-4 py-3 font-medium text-white transition-colors hover:bg-blue-700 tap-target disabled:opacity-60"
+              >
+                {loading && submitAction === "submit_review"
+                  ? "Enviando..."
+                  : "Crear y enviar a revisión"}
+              </button>
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => setShowSubmitMenu((prev) => !prev)}
+                className="flex w-11 items-center justify-center border-l border-blue-500 bg-blue-600 text-white transition-colors hover:bg-blue-700 tap-target disabled:opacity-60"
+                aria-label="Más acciones"
+              >
+                <ChevronDown className={`h-4 w-4 transition-transform ${showSubmitMenu ? "rotate-180" : ""}`} />
+              </button>
+            </div>
           )}
-          {templateId && showSubmitMenu && (
+          {showSubmitMenu && (
             <div className="absolute bottom-full left-0 z-10 mb-2 w-full min-w-[220px] rounded-xl border border-blue-700 bg-gradient-to-b from-blue-600 to-blue-700 p-1 shadow-lg">
               <p className="px-3 pb-1 pt-1.5 text-[11px] font-semibold uppercase tracking-wide text-blue-100/80">
                 Acciones
               </p>
-              <button
-                type="button"
-                disabled={loading}
-                onClick={() => {
-                  setShowSubmitMenu(false);
-                  void submitTemplate("submit_review");
-                }}
-                className="w-full rounded-lg border border-blue-300/30 bg-blue-500/40 px-3 py-2.5 text-left text-sm font-medium text-white transition-colors hover:bg-blue-500/60 disabled:opacity-60"
-              >
-                Enviar a revisión {" >>"}
-              </button>
+              {templateId ? (
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => {
+                    setShowSubmitMenu(false);
+                    void submitTemplate("submit_review");
+                  }}
+                  className="w-full rounded-lg border border-blue-300/30 bg-blue-500/40 px-3 py-2.5 text-left text-sm font-medium text-white transition-colors hover:bg-blue-500/60 disabled:opacity-60"
+                >
+                  Enviar a revisión {" >>"}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => {
+                    setShowSubmitMenu(false);
+                    void submitTemplate("save");
+                  }}
+                  className="w-full rounded-lg border border-blue-300/30 bg-blue-500/40 px-3 py-2.5 text-left text-sm font-medium text-white transition-colors hover:bg-blue-500/60 disabled:opacity-60"
+                >
+                  Guardar como borrador
+                </button>
+              )}
             </div>
           )}
         </div>

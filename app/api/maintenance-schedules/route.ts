@@ -14,6 +14,8 @@ import { createId } from "@/lib/id";
 import { recordAuditLog } from "@/lib/audit";
 import { parseRecurrencePayloadFromMaintenanceBody } from "@/lib/maintenance-schedule-recurrence-from-request";
 import { ensureDefaultCalendar } from "@/lib/ensure-default-calendar";
+import { UNAPPROVED_CHECKLIST_TEMPLATE_ERROR } from "@/lib/checklist-template-approval";
+import { isChecklistTemplateApprovedById } from "@/lib/checklist-templates";
 
 function isMissingAssigneeColumnError(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
@@ -111,6 +113,12 @@ export async function POST(req: Request) {
     if (!t) {
       return NextResponse.json(
         { error: "Plantilla de checklist no encontrada" },
+        { status: 400 }
+      );
+    }
+    if (!(await isChecklistTemplateApprovedById(checklistTemplateId))) {
+      return NextResponse.json(
+        { error: UNAPPROVED_CHECKLIST_TEMPLATE_ERROR },
         { status: 400 }
       );
     }

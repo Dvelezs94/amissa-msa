@@ -8,6 +8,7 @@ import { eq, and, inArray, isNotNull } from "drizzle-orm";
 import { buildAnalyticsFieldDescriptors } from "@/lib/analytics-checklist-field-key";
 import { checklistAnalyticsDateBounds } from "@/lib/dashboard-date-range";
 import { workOrderCountsForChecklistAnalytics } from "@/lib/work-order-analytics";
+import { isChecklistTemplateApprovedById } from "@/lib/checklist-templates";
 
 /**
  * GET ?templateId=xxx&from=YYYY-MM-DD&to=YYYY-MM-DD
@@ -30,7 +31,7 @@ export async function GET(req: Request) {
   const template = await db.query.checklistTemplates.findFirst({
     where: eq(checklistTemplates.id, templateId),
   });
-  if (!template) {
+  if (!template || !(await isChecklistTemplateApprovedById(templateId))) {
     return NextResponse.json({ error: "Template not found" }, { status: 404 });
   }
 

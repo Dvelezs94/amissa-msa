@@ -14,6 +14,8 @@ import { recordAuditLog } from "@/lib/audit";
 import { parseRecurrencePayloadFromMaintenanceBody } from "@/lib/maintenance-schedule-recurrence-from-request";
 import { ensureDefaultCalendar } from "@/lib/ensure-default-calendar";
 import { preserveHourPlanInRecurrence } from "@/lib/hour-maintenance";
+import { UNAPPROVED_CHECKLIST_TEMPLATE_ERROR } from "@/lib/checklist-template-approval";
+import { isChecklistTemplateApprovedById } from "@/lib/checklist-templates";
 import { deleteHourPlansForScheduleId } from "@/lib/hour-maintenance-plans-db";
 import {
   buildRecurrenceJson,
@@ -144,6 +146,12 @@ export async function PATCH(
       if (!t) {
         return NextResponse.json(
           { error: "Plantilla de checklist no encontrada" },
+          { status: 400 }
+        );
+      }
+      if (!(await isChecklistTemplateApprovedById(tid))) {
+        return NextResponse.json(
+          { error: UNAPPROVED_CHECKLIST_TEMPLATE_ERROR },
           { status: 400 }
         );
       }

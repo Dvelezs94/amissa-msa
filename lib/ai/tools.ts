@@ -8,6 +8,10 @@ import {
   requests,
 } from "@/lib/db/schema";
 import { eq, desc, asc, inArray, sql, and } from "drizzle-orm";
+import {
+  approvedChecklistTemplateSqlCondition,
+  isChecklistTemplateApprovedById,
+} from "@/lib/checklist-templates";
 
 export const AI_TOOLS = [
   {
@@ -221,9 +225,14 @@ export async function runAiTool(
         return JSON.stringify({ ...wo, asset }, null, 2);
       }
       case "list_checklist_templates": {
-        const list = await db.query.checklistTemplates.findMany({
-          columns: { id: true, name: true, description: true },
-        });
+        const list = await db
+          .select({
+            id: checklistTemplates.id,
+            name: checklistTemplates.name,
+            description: checklistTemplates.description,
+          })
+          .from(checklistTemplates)
+          .where(approvedChecklistTemplateSqlCondition());
         const withCount = await Promise.all(
           list.map(async (t) => {
             const items = await db.query.checklistTemplateItems.findMany({
@@ -240,7 +249,9 @@ export async function runAiTool(
         const template = await db.query.checklistTemplates.findFirst({
           where: eq(checklistTemplates.id, templateId),
         });
-        if (!template) return JSON.stringify({ error: "Template not found" });
+        if (!template || !(await isChecklistTemplateApprovedById(templateId))) {
+          return JSON.stringify({ error: "Template not found" });
+        }
         const items = await db.query.checklistTemplateItems.findMany({
           where: eq(checklistTemplateItems.checklistTemplateId, templateId),
           orderBy: [asc(checklistTemplateItems.sortOrder)],

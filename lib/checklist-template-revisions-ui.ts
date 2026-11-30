@@ -60,7 +60,7 @@ export async function getChecklistRevisions(id: string): Promise<RevisionListIte
   if (mapped.length > 0) return mapped;
 
   const template = await getChecklistTemplateById(id);
-  if (!template) return [];
+  if (!template || !template.approved) return [];
   return [
     {
       id: "revision-0-virtual",
